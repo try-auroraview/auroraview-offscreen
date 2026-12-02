@@ -9,9 +9,10 @@ runs in a hidden Electron helper and never owns the host event loop.
 Run from the repository root with [vx](https://github.com/loonghao/vx):
 
 ```powershell
-vx just --justfile packages/auroraview-offscreen/justfile test 3.12
-vx just --justfile packages/auroraview-offscreen/justfile wheel 3.12
-vx just --justfile packages/auroraview-offscreen/justfile check-wheel 3.12
+vx just test 3.12
+vx just lint 3.12
+vx just wheel 3.12
+vx just check-wheel 3.12
 ```
 
 These commands test the transport, owned process cleanup, packaging integrity,
@@ -65,43 +66,45 @@ completion; discarding the exception does not establish successful cleanup. No
 background reaper or additional host timer is created.
 
 The [Blender adapter](https://github.com/try-auroraview/auroraview-blender) owns
-the native dock surface and GPU upload. The optional Core
-[`BackendSession`](../../python/auroraview/integration/backend.py) borrows an
-existing typed backend port; closing a borrowed session releases its connections
-without stopping the external server. See the runnable
-[`backend_session.py`](../../examples/backend_session.py) example.
+the native dock surface and GPU upload. An optional public
+`BackendSession` (being extracted into
+[`auroraview-dcc-mcp`](https://github.com/try-auroraview/auroraview/tree/main/packages/auroraview-dcc-mcp)
+per RFC 0020) borrows an existing typed backend port; closing a borrowed session
+releases its connections without stopping the external server.
 
 ## Build a maintainer runtime bundle
 
 The Python wheel contains only the transport. Electron and helper assets are a
-separate optional bundle, built by a maintainer. `runtime-lock.json` pins the
-official Electron release, archive size/SHA256 and publisher checksum file.
-Acquisition verifies GitHub publisher metadata and `SHASUMS256.txt`, then checks
-the downloaded archive. The bundler verifies the extracted runtime, preserves
-Electron/Chromium licenses, builds an inventory and verifies every ZIP member.
-Checksum verification does not make a code-signing claim.
+separate optional bundle, built by a maintainer (or published as GitHub Release
+assets alongside tagged releases). `runtime-lock.json` pins the official
+Electron release, archive size/SHA256 and publisher checksum file, while
+`.auroraview-sdk-version` pins the `event_bridge.js` release from
+[`try-auroraview/auroraview-web-sdk`](https://github.com/try-auroraview/auroraview-web-sdk).
+Acquisition verifies publisher metadata, `SHASUMS256.txt` and SDK checksums,
+then checks the downloaded archives. The bundler verifies the extracted runtime,
+preserves Electron/Chromium licenses, builds an inventory and verifies every ZIP
+member. Checksum verification does not make a code-signing claim.
 
 The supported bundle target is Windows x64. Choose absolute output paths outside
 the source tree; these examples use a local `P:` artifact directory:
 
 ```powershell
-vx just --justfile packages/auroraview-offscreen/justfile sdk-build
-vx just --justfile packages/auroraview-offscreen/justfile runtime-acquire P:/artifacts/offscreen/acquired
-vx just --justfile packages/auroraview-offscreen/justfile runtime-build P:/artifacts/offscreen/acquired P:/artifacts/offscreen/runtime.zip
-vx just --justfile packages/auroraview-offscreen/justfile runtime-verify P:/artifacts/offscreen/runtime.zip
+vx just bridge-acquire P:/artifacts/offscreen/event_bridge.js
+vx just runtime-acquire P:/artifacts/offscreen/acquired
+vx just runtime-build P:/artifacts/offscreen/acquired P:/artifacts/offscreen/runtime.zip P:/artifacts/offscreen/event_bridge.js
+vx just runtime-verify P:/artifacts/offscreen/runtime.zip
 ```
 
 The bundle includes `electron/`, `helper/`, both publisher licenses,
 `runtime-lock.json`, provenance/checksums and `bundle-manifest.json`.
-`event_bridge.js` comes from the SDK build at
-`packages/auroraview-sdk/dist/inject/event_bridge.js`; no second bridge source is
-maintained here. The SDK also exports the asset as
-`@auroraview/sdk/inject/event-bridge`.
+`event_bridge.js` is fetched from `try-auroraview/auroraview-web-sdk`'s
+verified `sdk-assets-v<version>.tar.gz` release archive; no second bridge
+source is maintained here.
 
 For a native renderer check with an already acquired verified runtime:
 
 ```powershell
-vx just --justfile packages/auroraview-offscreen/justfile native P:/artifacts/offscreen/acquired/electron/electron.exe
+vx just native P:/artifacts/offscreen/acquired/electron/electron.exe
 ```
 
 This checks real CPU paint, committed Unicode, shortcuts, pointer/wheel input,
@@ -153,16 +156,12 @@ is not verified. Text input supports committed Unicode. Native IME composition
 and candidate windows, clipboard integration, accessibility and native browser
 popups require separate host-specific work and are not claimed by these tests.
 
-The independent [workflow](../../.github/workflows/offscreen.yml) runs Windows and
-Linux transport/process-exit/tool tests, Node unit contracts and pure wheel
-builds. An explicit backend/bridge lifecycle job includes tests outside Core's
-default `testpaths`:
+The [CI workflow](.github/workflows/ci.yml) runs Windows and Linux
+transport/process-exit/tool tests, Ruff checks, Node unit contracts and pure
+wheel builds. The [Release workflow](.github/workflows/release.yml) builds and
+checksum-verifies the pure-Python wheel, sdist and optional Windows x64
+portable renderer bundle.
 
-```powershell
-vx just --justfile packages/auroraview-offscreen/justfile test-backend 3.12
-vx just --justfile packages/auroraview-offscreen/justfile example-backend 3.12
-```
-
-CI does not acquire the large Electron runtime or claim real Blender acceptance.
-Publisher runtime verification, hidden native renderer proof, native host input
-and installed extension acceptance are distinct delivery gates.
+CI does not claim real Blender acceptance. Publisher runtime verification,
+hidden native renderer proof, native host input and installed extension
+acceptance are distinct delivery gates.

@@ -58,10 +58,16 @@ const writer = new FrameWriter(channel, (error) => {
 });
 
 function readBridge() {
-  const paths = [path.join(__dirname, 'event_bridge.js'),
-    path.resolve(__dirname, '../../auroraview-sdk/dist/inject/event_bridge.js')];
-  const file = paths.find((candidate) => fs.existsSync(candidate));
-  if (!file) throw new Error('SDK injection asset missing: build @auroraview/sdk and bundle event_bridge.js');
+  const candidates = [path.join(__dirname, 'event_bridge.js')];
+  if (process.env.AURORAVIEW_BRIDGE_JS) {
+    candidates.unshift(path.resolve(process.env.AURORAVIEW_BRIDGE_JS));
+  }
+  const file = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!file) {
+    throw new Error(
+      'SDK injection asset missing: acquire event_bridge.js from try-auroraview/auroraview-web-sdk via tools/acquire_bridge.py',
+    );
+  }
   return fs.readFileSync(file, 'utf8') + '\n' +
     'window.ipc.onMessage(function(message) {' +
     ' window.auroraview.trigger(message.event, message.detail); });';

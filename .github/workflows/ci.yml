@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  transport:
+    name: Transport, Tools, and Wheel (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install build==1.2.2 hatchling==1.27.0 ruff==0.11.13
+      - name: Run transport, process-exit, and runtime-tool tests
+        run: |
+          python -m unittest discover -s tests -v
+          python -m unittest discover -s tools -p "test_*.py" -v
+      - name: Check lint and formatting
+        run: |
+          ruff check python tests tools
+          ruff format --check python tests tools
+      - name: Build pure-Python wheel
+        run: python -m build --no-isolation --wheel --outdir dist .
+      - name: Verify pure-Python wheel boundaries
+        run: |
+          python -c "from pathlib import Path; import zipfile; wheel=next(Path('dist').glob('*.whl')); archive=zipfile.ZipFile(wheel); metadata=archive.read(next(n for n in archive.namelist() if n.endswith('.dist-info/WHEEL'))); meta_pkg=archive.read(next(n for n in archive.namelist() if n.endswith('.dist-info/METADATA'))); assert b'Root-Is-Purelib: true' in metadata and b'Tag: py3-none-any' in metadata; assert b'Requires-Dist:' not in meta_pkg; assert not any(n.startswith(('electron/', 'helper/')) for n in archive.namelist()); print(wheel.name)"
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        with:
+          name: auroraview-offscreen-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+
+  helper:
+    name: Helper Unit Contracts (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test framing, input, pixel conversion, and bounded backpressure
+        run: node --test helper/tests/protocol.test.cjs

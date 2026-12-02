@@ -4,15 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "auroraview-offscreen"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Optional process-isolated AuroraView frame and input transport"
+readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
 
 [project.urls]
-Repository = "https://github.com/try-auroraview/auroraview"
+Repository = "https://github.com/try-auroraview/auroraview-offscreen"
+Issues = "https://github.com/try-auroraview/auroraview-offscreen/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["python/auroraview_offscreen"]

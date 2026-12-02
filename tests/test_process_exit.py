@@ -284,7 +284,10 @@ class ProcessExitTests(unittest.TestCase):
             "polls": len(polls),
             "max_poll_ms": max(end - begin for begin, end in polls) * 1000,
             "max_timer_gap_ms": max(
-                (current[0] - previous[1] for previous, current in zip(polls, polls[1:])),
+                (
+                    current[0] - previous[1]
+                    for previous, current in zip(polls, polls[1:], strict=False)
+                ),
                 default=0,
             )
             * 1000,

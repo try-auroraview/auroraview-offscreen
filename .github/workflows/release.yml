@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      build_runtime_bundle:
+        description: 'Build and verify the Windows x64 portable Electron renderer bundle'
+        type: boolean
+        default: true
+      publish_pypi:
+        description: 'Publish wheel and sdist to PyPI via OIDC Trusted Publishing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build and verify Python distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build==1.2.2 hatchling==1.27.0 ruff==0.11.13
+      - name: Verify tests and lint before packaging
+        run: |
+          python -m unittest discover -s tests -v
+          python -m unittest discover -s tools -p "test_*.py" -v
+          ruff check python tests tools
+          ruff format --check python tests tools
+      - name: Read package version
+        id: meta
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.loads(open('pyproject.toml', 'rb').read().decode())['project']['version'])")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build wheel and sdist
+        run: python -m build --no-isolation --outdir dist .
+      - name: Verify pure-Python wheel contract
+        run: |
+          python -c "from pathlib import Path; import zipfile; wheel=next(Path('dist').glob('*.whl')); archive=zipfile.ZipFile(wheel); metadata=archive.read(next(n for n in archive.namelist() if n.endswith('.dist-info/WHEEL'))); meta_pkg=archive.read(next(n for n in archive.namelist() if n.endswith('.dist-info/METADATA'))); assert b'Root-Is-Purelib: true' in metadata and b'Tag: py3-none-any' in metadata; assert b'Requires-Dist:' not in meta_pkg; assert not any(n.startswith(('electron/', 'helper/')) for n in archive.namelist()); print(wheel.name)"
+      - name: Generate wheel and sdist checksums
+        working-directory: dist
+        run: sha256sum *.whl *.tar.gz > SHA256SUMS.dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offscreen-dist
+          path: dist/*
+          if-no-files-found: error
+
+  runtime-bundle:
+    name: Build and verify portable runtime bundle (win32-x64)
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_runtime_bundle)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Acquire verified Web SDK event_bridge.js
+        run: python tools/acquire_bridge.py --output bundle-out/event_bridge.js
+      - name: Acquire verified Electron publisher runtime
+        run: python tools/acquire_runtime.py --output bundle-work/acquired
+      - name: Build and verify portable runtime bundle
+        shell: pwsh
+        run: |
+          $version = "${{ needs.package.outputs.version }}"
+          $bundle = "bundle-out/auroraview-offscreen-runtime-$version-win32-x64.zip"
+          python tools/build_runtime.py --acquired bundle-work/acquired --helper helper --bridge bundle-out/event_bridge.js --output $bundle
+          python tools/build_runtime.py --verify $bundle
+          $hash = (Get-FileHash -Algorithm SHA256 $bundle).Hash.ToLowerInvariant()
+          "$hash *$(Split-Path -Leaf $bundle)" | Set-Content -Encoding ascii bundle-out/SHA256SUMS.runtime
+          Remove-Item bundle-out/event_bridge.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: offscreen-runtime-bundle
+          path: bundle-out/*
+          if-no-files-found: error
+
+  publish-github:
+    name: Publish GitHub Release
+    needs: [package, runtime-bundle]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.package.result == 'success' && (needs.runtime-bundle.result == 'success' || needs.runtime-bundle.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: offscreen-dist
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        if: needs.runtime-bundle.result == 'success'
+        with:
+          name: offscreen-runtime-bundle
+          path: release-assets
+      - name: Combine checksum manifests
+        shell: bash
+        run: |
+          cd release-assets
+          cat SHA256SUMS.dist SHA256SUMS.runtime 2>/dev/null | sort -k2 > SHA256SUMS || cat SHA256SUMS.dist > SHA256SUMS
+          rm -f SHA256SUMS.dist SHA256SUMS.runtime
+          sha256sum --check SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_pypi)
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: offscreen-dist
+          path: dist
+      - name: Verify checksums before upload
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS.dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+          skip-existing: true

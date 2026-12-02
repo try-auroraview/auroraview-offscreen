@@ -67,7 +67,7 @@ def build(lock_path: Path, acquired: Path, helper: Path, bridge: Path, output: P
     sources = {f"helper/{name}": regular_file(helper / name) for name in HELPER_FILES}
     sources["helper/event_bridge.js"] = regular_file(bridge)
     # Keep the project's license distinct from the publisher's electron/LICENSE.
-    sources["helper/LICENSE"] = regular_file(Path(__file__).resolve().parents[3] / "LICENSE")
+    sources["helper/LICENSE"] = regular_file(Path(__file__).resolve().parents[1] / "LICENSE")
     for path in sources.values():
         if path.stat().st_size > 16 * CHUNK_SIZE:
             raise ValueError(f"Helper asset exceeds its size limit: {path.name}")

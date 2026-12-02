@@ -6,12 +6,14 @@ import hashlib
 import io
 import json
 import stat
+import tarfile
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import acquire_bridge
 import acquire_runtime
 import build_runtime
 from runtime_common import (
@@ -199,6 +201,58 @@ class RuntimeToolsTests(unittest.TestCase):
             (target / "electron.exe").write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
                 verify_extracted(archive, target)
+
+    def _build_sdk_tarball(self, members: dict[str, bytes]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        return buffer.getvalue()
+
+    def test_acquire_bridge_verifies_checksum_and_extracts_script(self):
+        payload = b"window.auroraview = { version: '0.5.15' };"
+        tarball = self._build_sdk_tarball({"./core/event_bridge.js": payload})
+        digest = hashlib.sha256(tarball).hexdigest()
+        checksum_body = f"{digest}  sdk-assets-v0.5.15.tar.gz\n".encode()
+        output = self.root / "out" / "event_bridge.js"
+
+        def fake_request(url: str):
+            if url.endswith(".sha256"):
+                return io.BytesIO(checksum_body)
+            return io.BytesIO(tarball)
+
+        with patch.object(acquire_bridge, "request", side_effect=fake_request):
+            written = acquire_bridge.acquire_bridge(version="0.5.15", output=output)
+
+        self.assertEqual(written, output.resolve())
+        self.assertEqual(output.read_bytes(), payload)
+
+    def test_acquire_bridge_rejects_bad_checksum_and_missing_or_unsafe_members(self):
+        tarball = self._build_sdk_tarball({"core/event_bridge.js": b"ok"})
+        bad_checksum = b"0" * 64 + b"  sdk-assets-v0.5.15.tar.gz\n"
+        output = self.root / "event_bridge.js"
+
+        def fake_bad_request(url: str):
+            return io.BytesIO(bad_checksum if url.endswith(".sha256") else tarball)
+
+        with (
+            patch.object(acquire_bridge, "request", side_effect=fake_bad_request),
+            self.assertRaisesRegex(ValueError, "SHA256 mismatch"),
+        ):
+            acquire_bridge.acquire_bridge(version="0.5.15", output=output)
+        self.assertFalse(output.exists())
+
+        missing_tar = self.root / "missing.tar.gz"
+        missing_tar.write_bytes(self._build_sdk_tarball({"core/other.js": b"nope"}))
+        with self.assertRaisesRegex(ValueError, "missing core/event_bridge.js"):
+            acquire_bridge.extract_bridge(missing_tar, output)
+
+        unsafe_tar = self.root / "unsafe.tar.gz"
+        unsafe_tar.write_bytes(self._build_sdk_tarball({"../escape.js": b"bad"}))
+        with self.assertRaisesRegex(ValueError, "Unsafe SDK archive member"):
+            acquire_bridge.extract_bridge(unsafe_tar, output)
 
 
 if __name__ == "__main__":
