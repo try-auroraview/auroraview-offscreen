@@ -49,7 +49,7 @@ jobs:
           python -c "from pathlib import Path; import zipfile; wheel=next(Path('dist').glob('*.whl')); archive=zipfile.ZipFile(wheel); metadata=archive.read(next(n for n in archive.namelist() if n.endswith('.dist-info/WHEEL'))); meta_pkg=archive.read(next(n for n in archive.namelist() if n.endswith('.dist-info/METADATA'))); assert b'Root-Is-Purelib: true' in metadata and b'Tag: py3-none-any' in metadata; assert b'Requires-Dist:' not in meta_pkg; assert not any(n.startswith(('electron/', 'helper/')) for n in archive.namelist()); print(wheel.name)"
       - name: Generate wheel and sdist checksums
         working-directory: dist
-        run: sha256sum *.whl *.tar.gz > SHA256SUMS.dist
+        run: sha256sum -- *.whl *.tar.gz > SHA256SUMS.dist
       - uses: actions/upload-artifact@v4
         with:
           name: offscreen-dist
@@ -130,10 +130,23 @@ jobs:
         with:
           name: offscreen-dist
           path: dist
-      - name: Verify checksums before upload
+      # A first token exchange can create a PyPI project, so do not probe the
+      # pending publisher outside the intentional first release.
+      - name: Verify and stage only Python distributions
         working-directory: dist
-        run: sha256sum --check SHA256SUMS.dist
+        shell: bash
+        run: |
+          shopt -s nullglob
+          wheels=(*.whl)
+          sdists=(*.tar.gz)
+          if (( ${#wheels[@]} != 1 || ${#sdists[@]} != 1 )); then
+            echo "Expected exactly one wheel and one sdist" >&2
+            exit 1
+          fi
+          sha256sum -- "${wheels[0]}" "${sdists[0]}" | cmp - SHA256SUMS.dist
+          mkdir ../pypi-dist
+          cp -- "${wheels[0]}" "${sdists[0]}" ../pypi-dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: dist
+          packages-dir: pypi-dist
           skip-existing: true
