@@ -1,12 +1,14 @@
 # AuroraView Offscreen
 
+[try-auroraview](https://github.com/try-auroraview) · [Website](https://try-auroraview.github.io/) · [Core Repo](https://github.com/try-auroraview/auroraview) · [Web SDK](https://github.com/try-auroraview/auroraview-web-sdk) · [MCP](https://github.com/try-auroraview/auroraview-mcp)
+
 An optional, process-isolated HTML renderer for hosts that draw their own native
 surfaces. The host receives complete RGBA frames and forwards input; Chromium
 runs in a hidden Electron helper and never owns the host event loop.
 
 ## Quick checks
 
-Run from the repository root with [vx](https://github.com/loonghao/vx):
+Run from the repository root with [vx](https://github.com/vx-org/vx):
 
 ```powershell
 vx just test 3.12
@@ -67,8 +69,8 @@ background reaper or additional host timer is created.
 
 The [Blender adapter](https://github.com/try-auroraview/auroraview-blender) owns
 the native dock surface and GPU upload. An optional public
-`BackendSession` (being extracted into
-[`auroraview-dcc-mcp`](https://github.com/try-auroraview/auroraview/tree/main/packages/auroraview-dcc-mcp)
+`BackendSession` (consolidated into
+[`auroraview-mcp`](https://github.com/try-auroraview/auroraview-mcp)
 per RFC 0020) borrows an existing typed backend port; closing a borrowed session
 releases its connections without stopping the external server.
 
