@@ -14,7 +14,7 @@
   "identity": {"surface_id": "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "generation": "positive safe integer, increasing when an id is recreated"},
   "limits": {"live_surfaces": 8, "width": [1,4096], "height": [1,4096], "queued_commands": 128, "pending_calls_per_surface": 256},
   "commands": {
-    "create": {"required": ["surface_id","generation","width","height"], "exactly_one": ["html","url"], "url_schemes": ["https","http","file"]},
+    "create": {"required": ["surface_id","generation","width","height"], "exactly_one": ["html","url","package"], "url_schemes": ["https","http","file"], "package": {"required": ["root","assets","document","startup"], "entry":"auroraview://app/__host__.html"}},
     "resize": {"required": ["surface_id","generation","width","height"]},
     "input": {"required": ["surface_id","generation","event"], "event_types": ["mouseMove","mouseDown","mouseUp","mouseWheel","keyDown","keyUp","text","focus"], "fields": ["type","x","y","button","buttons","click_count","delta_x","delta_y","key","code","modifiers","text","focused"], "coordinates": "top-left CSS pixels", "modifiers": {"alt":1,"control":2,"meta":4,"shift":8}, "text": "committed Unicode text; full native IME candidate/composition integration is not provided", "focus": "logical Chromium focus emulation only; the native helper window stays hidden and unfocusable"},
     "call_result": {"required": ["surface_id","generation","id","ok"], "optional": ["result","error"], "error": {"required": ["message"], "optional": ["name","code","data"]}},
@@ -25,7 +25,7 @@
   "messages": {
     "ready": "global protocol/electron/pid handshake; per-surface ready also contains identity, width/height, resize_revision, visible:false, focused:false",
     "frame": {"required": ["surface_id","generation","seq","resize_revision","width","height","stride","format","alpha","origin"], "format":"rgba8", "alpha":"straight", "origin":"top-left", "stride":"width * 4", "payload":"exactly width * height * 4 bytes; whole frame", "seq":"starts at 1, strictly increasing per generation; dropped frames cause gaps", "resize_revision":"starts at 0, increases once per accepted resize including unchanged dimensions; old-size frames are discarded", "scale":"device scale forced to 1, CSS dimensions equal pixel dimensions"},
-    "call": {"required": ["surface_id","generation","id","method"], "optional": ["params"]},
+    "call": {"required": ["surface_id","generation","id","method"], "optional": ["params","params_encoding"], "packaged_params": "For calls over the header limit, omit params and set params_encoding=json-utf8 with the JSON data in the payload. Maximum 2097152 bytes."},
     "event": {"required": ["surface_id","generation","event"], "optional": ["detail"]},
     "error": {"required": ["code","message"], "optional": ["surface_id","generation"]},
     "closed": {"required": ["surface_id","generation"]}

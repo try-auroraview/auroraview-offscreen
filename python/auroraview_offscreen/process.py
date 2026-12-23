@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -50,8 +51,14 @@ def resolve_bundle(path: str | Path) -> tuple[Path, Path]:
     executable, helper = member(launch["executable"]), member(launch["helper"])
     if not executable.is_file() or not helper.is_dir():
         raise ValueError("Renderer bundle requires an executable and helper directory")
+    # Older HTML/URL bundles do not include the optional package handler.
+    handler = f"{launch['helper']}/package.cjs"
+    packaged = (
+        (handler,) if handler in manifest["files"] or (helper / "package.cjs").exists() else ()
+    )
     for relative in (
         launch["executable"],
+        *packaged,
         f"{launch['helper']}/main.cjs",
         f"{launch['helper']}/preload.cjs",
         f"{launch['helper']}/event_bridge.js",
@@ -63,7 +70,9 @@ def resolve_bundle(path: str | Path) -> tuple[Path, Path]:
         f"{launch['helper']}/package.json",
     ):
         source = member(relative)
-        expected = manifest["files"][relative]
+        expected = manifest["files"].get(relative)
+        if not isinstance(expected, dict):
+            raise ValueError(f"Unpinned renderer bundle member: {relative}")
         if (
             source.stat().st_size != expected["size"]
             or hashlib.sha256(source.read_bytes()).hexdigest() != expected["sha256"]
@@ -90,8 +99,8 @@ class RendererProcess:
     ):
         if os.name == "nt" and sys.version_info < (3, 12):
             raise RuntimeError("Windows offscreen transport requires Python 3.12 or newer")
-        if not 0 < startup_timeout <= 60:
-            raise ValueError("startup_timeout must be within (0, 60] seconds")
+        if not 0 < startup_timeout <= 180:
+            raise ValueError("startup_timeout must be within (0, 180] seconds")
         executable, helper_dir = Path(executable).resolve(), Path(helper_dir).resolve()
         if not executable.is_file() or not all(
             (helper_dir / name).is_file() for name in ("main.cjs", "stdio.cjs")
@@ -114,6 +123,7 @@ class RendererProcess:
         env = dict(os.environ)
         env["ELECTRON_RUN_AS_NODE"] = "1"
         env["ELECTRON_NO_ATTACH_CONSOLE"] = "1"
+        env["AURORAVIEW_OFFSCREEN_STARTUP_MS"] = str(math.ceil(startup_timeout * 1000))
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         output_pipe = None
         try:
@@ -189,6 +199,7 @@ class RendererProcess:
         *,
         html: str | None = None,
         url: str | None = None,
+        package: dict[str, Any] | None = None,
     ) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", surface_id):
             raise ValueError("Invalid renderer surface identity")
@@ -196,8 +207,13 @@ class RendererProcess:
             raise ValueError("Surface generation must be a positive integer")
         if surface_id in self._surfaces or len(self._surfaces) >= MAX_SURFACES:
             raise RuntimeError("Surface already exists or renderer surface limit reached")
-        if (html is None) == (url is None):
-            raise ValueError("Specify exactly one of html or url")
+        if sum(item is not None for item in (html, url, package)) != 1:
+            raise ValueError("Specify exactly one of html, url or package")
+        if package is not None and not isinstance(package, dict):
+            raise ValueError("Expected a package specification")
+        content = {"html": html} if html is not None else {"url": url}
+        if package is not None:
+            content = {"package": package}
         self._surfaces[surface_id] = generation
         try:
             self._surface_command(
@@ -206,7 +222,7 @@ class RendererProcess:
                 generation,
                 width=width,
                 height=height,
-                **({"html": html} if html is not None else {"url": url}),
+                **content,
             )
         except BaseException:
             self._surfaces.pop(surface_id, None)

@@ -37,12 +37,36 @@ main-thread timer. No Python background thread or nested event loop is needed.
 `resolve_bundle()` validates critical launch files against the bundle inventory;
 the maintainer acquisition/build tools perform full publisher and archive checks.
 
+### Verified local packages
+
+`RendererProcess.create(..., package=spec)` accepts a host-owned descriptor
+with a canonical absolute `root`, an `assets` map of relative names to
+lowercase SHA-256 digests, and trusted in-memory `document` and `startup`
+strings. Obtain the digest map from a reviewed artifact. Computing it from
+unverified local files would defeat the integrity check.
+
+The helper snapshots the verified bytes once. It serves the host document at
+`auroraview://app/__host__.html` and the startup module at `./__host__.mjs`.
+Reference that module from the document using a module script. Each package
+gets its own nonpersistent session with no external network, permissions,
+downloads or navigation. Only the top-level host document may make calls.
+Package mode requires a matching helper and excludes `url` and `html`.
+
+Large packaged calls carry JSON parameters in the binary payload under
+`params_encoding=json-utf8`. The call budget is 2 MiB and the control header
+retains its 64 KiB limit. Ordinary calls keep their existing encoding.
+
 The broker launches the same Electron binary with `ELECTRON_RUN_AS_NODE=1` so
 Windows stdin remains readable and stdout stays strictly binary. The parent
 assigns process-tree ownership and configures its nonblocking pipes before
 sending the private `start` command. Only then can Chromium descendants spawn.
 
-Every renderer process gets a private temporary Chromium profile. Its surfaces
+The default startup deadline stays at 15 seconds. On slow hosts, an owner may
+set `startup_timeout` up to 180 seconds for the initial handshake. The private
+launcher receives the same limit. This does not change the five-second socket
+authentication deadline or any cleanup timeout.
+
+Every renderer process gets a private temporary Chromium profile. Ordinary surfaces
 share that profile; separate processes do not contend for cache locks or share
 cookies and local storage. Graceful exit removes only the broker's owned profile.
 The host must continue polling during shutdown; the transport enforces bounded

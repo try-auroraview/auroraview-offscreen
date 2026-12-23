@@ -32,6 +32,7 @@ from runtime_common import (
 HELPER_FILES = (
     "package.json",
     "main.cjs",
+    "package.cjs",
     "stdio.cjs",
     "input.cjs",
     "preload.cjs",
