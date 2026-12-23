@@ -7,6 +7,7 @@ import struct
 from typing import Any
 
 MAX_HEADER = 64 * 1024
+MAX_CALL = 2 * 1024 * 1024
 MAX_PAYLOAD = 64 * 1024 * 1024
 MAX_COMMAND = 1024 * 1024
 MAX_SURFACES = 8
@@ -50,13 +51,38 @@ class FrameDecoder:
             if header["type"] == "frame":
                 self._validate_frame(header, payload_size)
                 header["payload"] = payload
+            elif header["type"] == "call" and "params_encoding" in header:
+                self._decode_call(header, payload)
             elif payload_size:
-                raise ProtocolError("Only frame messages may carry binary data")
+                raise ProtocolError("Only frame and encoded call messages may carry binary data")
             messages.append(header)
             offset += size
         if offset:
             del self._buffer[:offset]
         return messages
+
+    @staticmethod
+    def _decode_call(header: dict[str, Any], payload: bytes) -> None:
+        if (
+            header.pop("params_encoding") != "json-utf8"
+            or not 0 < len(payload) <= MAX_CALL
+            or "params" in header
+            or type(header.get("generation")) is not int
+            or header["generation"] < 1
+            or any(
+                not isinstance(header.get(key), str) or not 1 <= len(header[key]) <= size
+                for key, size in (("surface_id", 64), ("id", 256), ("method", 256))
+            )
+        ):
+            raise ProtocolError("Invalid packaged call envelope")
+
+        def invalid_number(_value: str) -> None:
+            raise ProtocolError("Invalid call parameter")
+
+        try:
+            header["params"] = json.loads(payload.decode("utf-8"), parse_constant=invalid_number)
+        except (ValueError, UnicodeError, RecursionError) as exc:
+            raise ProtocolError("Invalid packaged call parameters") from exc
 
     @staticmethod
     def _validate_frame(header: dict[str, Any], size: int) -> None:

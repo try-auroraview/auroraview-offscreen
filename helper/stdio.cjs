@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { startupBudget } = require('./protocol.cjs');
 
 const secret = crypto.randomBytes(32);
 const temporaryRoot = fs.realpathSync(os.tmpdir());
@@ -64,7 +65,7 @@ const startup = setTimeout(() => {
   if (child) child.kill();
   cleanup();
   process.exitCode = 1;
-}, 15000);
+}, startupBudget(process.env.AURORAVIEW_OFFSCREEN_STARTUP_MS));
 server.on('error', (error) => {
   process.stderr.write(`${error.message}\n`);
   if (child) child.kill();

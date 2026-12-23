@@ -12,7 +12,7 @@ test-python python="3.12":
 
 # No Electron download, desktop or native application required.
 test-node:
-    vx node@22 --test helper/tests/protocol.test.cjs
+    vx node@22 --test helper/tests/protocol.test.cjs helper/tests/package.test.cjs
 
 test python="3.12": (test-python python) test-node
 

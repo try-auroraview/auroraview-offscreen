@@ -1,6 +1,7 @@
 'use strict';
 
 const MAX_COMMAND = 1024 * 1024;
+const MAX_CALL = 2 * 1024 * 1024;
 const MAX_HEADER = 64 * 1024;
 const MAX_PAYLOAD = 64 * 1024 * 1024;
 const MAX_SURFACES = 8;
@@ -19,6 +20,13 @@ function dimensions(width, height) {
   check(Number.isInteger(height) && height >= 1 && height <= 4096, 'height must be 1..4096');
 }
 
+// The Python owner bounds the complete handshake. Avoid a shorter launcher
+// deadline when it has explicitly budgeted more time for a cold Electron start.
+function startupBudget(value) {
+  const ms = Number(value);
+  return Number.isSafeInteger(ms) && ms >= 1 && ms <= 180000 ? ms : 15000;
+}
+
 function validateCommand(command) {
   check(object(command), 'command must be an object');
   if (command.type === 'shutdown') return command;
@@ -27,8 +35,12 @@ function validateCommand(command) {
   switch (command.type) {
     case 'create':
       dimensions(command.width, command.height);
-      check((typeof command.html === 'string') !== (typeof command.url === 'string'),
-        'create requires exactly one of html or url');
+      check([typeof command.html === 'string', typeof command.url === 'string', object(command.package)]
+        .filter(Boolean).length === 1, 'create requires exactly one of html, url or package');
+      if (command.package !== undefined) {
+        check(object(command.package) && command.html === undefined && command.url === undefined,
+          'a package cannot use a fallback URL');
+      }
       if (command.url !== undefined) {
         check(['https:', 'http:', 'file:'].includes(new URL(command.url).protocol), 'unsupported URL protocol');
       }
@@ -112,6 +124,15 @@ class LineDecoder {
       this.onError(new Error('command exceeds 1 MiB'));
     } else if (tail.length) this.pending = Buffer.concat([this.pending, tail]);
   }
+}
+
+function sendCall(writer, call, packaged) {
+  const bytes = Buffer.byteLength(JSON.stringify(call));
+  if (bytes <= MAX_HEADER) return writer.send(call);
+  check(packaged && bytes <= MAX_CALL, 'bridge call exceeds its byte budget');
+  const { params, ...header } = call;
+  const payload = Buffer.from(JSON.stringify(params), 'utf8');
+  writer.send({ ...header, params_encoding: 'json-utf8' }, payload);
 }
 
 function encodeMessage(header, payload = Buffer.alloc(0)) {
@@ -202,5 +223,5 @@ class FrameWriter {
   stop() { this.stopped = true; this.frames.clear(); this.control.length = 0; this.bytes = 0; }
 }
 
-module.exports = { MAX_COMMAND, MAX_HEADER, MAX_PAYLOAD, MAX_SURFACES, dimensions,
-  validateCommand, LineDecoder, encodeMessage, FrameWriter };
+module.exports = { MAX_COMMAND, MAX_CALL, MAX_HEADER, MAX_PAYLOAD, MAX_SURFACES, dimensions, startupBudget,
+  validateCommand, LineDecoder, encodeMessage, FrameWriter, sendCall };

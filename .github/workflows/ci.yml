@@ -63,4 +63,4 @@ jobs:
         with:
           node-version: '22'
       - name: Test framing, input, pixel conversion, and bounded backpressure
-        run: node --test helper/tests/protocol.test.cjs
+        run: node --test helper/tests/protocol.test.cjs helper/tests/package.test.cjs

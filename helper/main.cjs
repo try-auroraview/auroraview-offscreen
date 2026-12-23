@@ -1,16 +1,19 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, protocol, session } = require('electron');
+const packaged = require('./package.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
-const { LineDecoder, FrameWriter, MAX_COMMAND, MAX_SURFACES, MAX_HEADER } = require('./protocol.cjs');
+const { LineDecoder, FrameWriter, MAX_COMMAND, MAX_SURFACES, MAX_CALL, sendCall } = require('./protocol.cjs');
 const { calibrate, toRgba } = require('./pixels.cjs');
 const { keyEvent } = require('./input.cjs');
 
 // This process owns Chromium's loop; Blender never pumps it or hosts a native
 // browser window. All browser operations below run on Electron's main thread.
 app.disableHardwareAcceleration();
+protocol.registerSchemesAsPrivileged([{ scheme: packaged.SCHEME,
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
@@ -35,8 +38,9 @@ if (!profile || !path.isAbsolute(profile)) {
 // cookies, local storage or profile locks. Multiple surfaces share one process.
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
-const channel = net.createConnection({ path: channelPath, allowHalfOpen: true });
-channel.write(Buffer.from(channelSecret, 'hex'));
+// Electron can pause the Node loop while it initializes Chromium. Open the
+// broker socket only after readiness so the authentication timer measures I/O.
+const channel = new net.Socket({ allowHalfOpen: true });
 
 function identity(surface) {
   return { surface_id: surface.id, generation: surface.generation };
@@ -111,17 +115,27 @@ async function create(command) {
   if (command.generation <= (generations.get(command.surface_id) || 0)) throw new Error('generation must increase');
   if (!generations.has(command.surface_id) && generations.size >= 1024) throw new Error('surface identity limit reached');
 
-  const win = new BrowserWindow({ width: command.width, height: command.height,
+  const mounted = command.package ? await packaged.mount(session, command.package) : null;
+  if (closing) { mounted?.dispose(); return; }
+  let win;
+  try {
+    win = new BrowserWindow({ width: command.width, height: command.height,
     show: false, focusable: false, skipTaskbar: true, frame: false,
     webPreferences: { offscreen: { useSharedTexture: false },
       backgroundThrottling: false, nodeIntegration: false, contextIsolation: true,
+      ...(mounted && {session: mounted.session}),
       sandbox: true, disableDialogs: true, preload: path.join(__dirname, 'preload.cjs') } });
+  } catch (error) {
+    mounted?.dispose();
+    throw error;
+  }
+  win.once('closed', () => mounted?.dispose());
   win.setMenu(null);
   win.setMinimumSize(1, 1);
   win.setContentSize(command.width, command.height);
   const surface = { id: command.surface_id, generation: command.generation, window: win,
     width: command.width, height: command.height, revision: 0, seq: 0,
-    painting: false, pending: new Set() };
+    painting: false, pending: new Set(), packaged: !!mounted };
   surfaces.set(surface.id, surface);
   generations.set(surface.id, surface.generation);
   win.on('focus', () => {
@@ -136,7 +150,12 @@ async function create(command) {
     writer.send({ type: 'closed', ...identity(surface) });
   });
   const contents = win.webContents;
-  if (process.env.AURORAVIEW_RENDERER_TRACE) {
+  if (mounted) {
+    for (const name of ['will-navigate', 'will-redirect', 'will-frame-navigate']) {
+      contents.on(name, event => event.preventDefault());
+    }
+  }
+  if (!mounted && process.env.AURORAVIEW_RENDERER_TRACE) {
     contents.on('console-message', (details) => process.stderr.write(`page: ${details.message}\n`));
     contents.on('preload-error', (_event, _file, error) => process.stderr.write(`preload: ${error.message}\n`));
   }
@@ -167,7 +186,7 @@ async function create(command) {
     });
     await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: bridgeSource, runImmediately: true });
     await focus(surface, true);
-    const url = command.url || `data:text/html;charset=utf-8,${encodeURIComponent(command.html)}`;
+    const url = mounted ? packaged.ENTRY : command.url || `data:text/html;charset=utf-8,${encodeURIComponent(command.html)}`;
     let loadTimeout;
     try {
       await Promise.race([contents.loadURL(url), new Promise((_, reject) => {
@@ -261,9 +280,11 @@ async function handle(command) {
 ipcMain.on('auroraview:bridge', (event, message) => {
   const surface = [...surfaces.values()].find((item) => item.window.webContents === event.sender);
   if (!surface || closing) return;
+  if (surface.packaged && !packaged.trustedFrame(surface.window.webContents, event)) return;
   let call;
   try {
-    if (typeof message !== 'string' || Buffer.byteLength(message) > MAX_COMMAND) throw new Error('bridge message too large');
+    const limit = surface.packaged ? MAX_CALL : MAX_COMMAND;
+    if (typeof message !== 'string' || Buffer.byteLength(message) > limit) throw new Error('bridge message too large');
     const payload = JSON.parse(message);
     if (payload.type === 'call' || payload.type === 'invoke') {
       call = payload;
@@ -273,9 +294,8 @@ ipcMain.on('auroraview:bridge', (event, message) => {
       if (surface.pending.has(payload.id) || surface.pending.size >= 256) throw new Error('bridge call queue full or duplicate id');
       const header = { type: 'call', ...identity(surface), id: payload.id,
         method: payload.method, params: payload.params };
-      if (Buffer.byteLength(JSON.stringify(header)) > MAX_HEADER) throw new Error('bridge call header exceeds 64 KiB');
       surface.pending.add(payload.id);
-      writer.send(header);
+      sendCall(writer, header, surface.packaged);
     } else if (payload.type === 'event') {
       if (typeof payload.event !== 'string' || !payload.event || payload.event.length > 256) throw new Error('invalid bridge event');
       writer.send({ type: 'event', ...identity(surface), event: payload.event, detail: payload.detail });
@@ -315,7 +335,14 @@ channel.on('end', () => {
 if (process.env.AURORAVIEW_RENDERER_TRACE) app.on('will-quit', () => process.stderr.write('app will quit\n'));
 process.on('SIGTERM', () => shutdown(false));
 app.on('window-all-closed', () => {}); // Surfaces may be recreated until explicit shutdown/EOF.
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  // Yield to Chromium's first native pump before starting the short pipe
+  // challenge. Its cold initialization can otherwise stall the connect callback.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  if (closing) return;
+  await new Promise(resolve => channel.connect({ path: channelPath }, resolve));
+  if (closing) return;
+  channel.write(Buffer.from(channelSecret, 'hex'));
   layout = calibrate(nativeImage);
   bridgeSource = readBridge();
   let queued = 0;
